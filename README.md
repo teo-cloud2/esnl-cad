@@ -31,35 +31,42 @@ C'est un site statique : du HTML, du CSS et du JavaScript, sans framework ni ét
 
 ```
 esnl-cad/
-├── src/                          code de l'application (seul dossier copié dans l'image)
-│   ├── index.html                page d'accueil
-│   ├── docker-run.html           page de l'outil 1
-│   ├── nom-image.html            page de l'outil 2
-│   ├── dockerfile.html           page de l'outil 3
-│   ├── favicon.svg               icône de l'onglet
+├── .github/
+│   └── workflows/
+│       └── ci-cd.yml                 pipeline CI/CD : intégration, image, déploiement
+├── src/                              code de l'application (seul dossier copié dans l'image)
+│   ├── index.html                    page d'accueil
+│   ├── docker-run.html               page de l'outil 1
+│   ├── nom-image.html                page de l'outil 2
+│   ├── dockerfile.html               page de l'outil 3
+│   ├── favicon.svg                   icône de l'onglet
 │   ├── img/
-│   │   ├── logo-esnl.png         logo de l'école (bandeau)
-│   │   └── logo-trentindev.png   logo trentinDev (pied de page)
+│   │   ├── logo-esnl.png             logo de l'école (bandeau)
+│   │   └── logo-trentindev.png       logo trentinDev (pied de page)
 │   ├── css/
-│   │   └── style.css             mise en page commune
+│   │   └── style.css                 mise en page commune
 │   └── js/
-│       ├── outils/               logique de chaque outil, sans affichage (testée automatiquement)
+│       ├── outils/                   logique de chaque outil, sans affichage
 │       │   ├── docker-run.js
 │       │   ├── nom-image.js
 │       │   └── dockerfile.js
-│       └── pages/                lien entre la logique et la page HTML (lecture des champs, affichage)
+│       └── pages/                    lien entre la logique et la page HTML
 │           ├── docker-run-page.js
 │           ├── nom-image-page.js
 │           └── dockerfile-page.js
-├── tests/                        tests automatisés, un fichier par outil
+├── tests/                            tests automatisés, un fichier par outil
 │   ├── docker-run.test.js
 │   ├── nom-image.test.js
 │   └── dockerfile.test.js
-├── Dockerfile                    recette de l'image de production
-├── compose.yaml                  lancement local de l'application
-├── .dockerignore                 fichiers exclus de la construction de l'image
-├── .gitignore                    fichiers exclus du dépôt Git
-├── package.json                  nom, version et commande de test
+├── Dockerfile                        recette de l'image de production
+├── compose.yaml                      lancement local de l'application
+├── deploy.sh                         déploiement : télécharge l'image, relance le conteneur, vérifie sa santé
+├── .env.example                      modèle du fichier .env (port, image, étiquette), à copier sans secret
+├── .dockerignore                     fichiers exclus de la construction de l'image
+├── .gitignore                        fichiers exclus du dépôt Git (dont .env)
+├── eslint.config.js                  règles de qualité du code, appliquées par npm run lint
+├── package.json                      nom, version et commandes (lint, test)
+├── package-lock.json                 versions exactes des dépendances, lues par npm ci
 └── README.md
 ```
 
@@ -81,7 +88,18 @@ docker compose up -d --build
 
 ```bash
 docker compose ps
+cp .env.example .env
 ```
+
+Le fichier `.env` n'est pas versionné (il est dans `.gitignore`). Ne mets aucun secret dans `.env.example`, qui, lui, est publié.
+
+| Variable | Rôle | Valeur par défaut |
+|---|---|---|
+| `ESNL_CAD_IMAGE` | Nom de l'image, sans l'étiquette (par exemple `ghcr.io/compte/esnl-cad`) | `esnl-cad` |
+| `ESNL_CAD_TAG` | Étiquette de l'image (par exemple `local` ou `sha-ba7d2d1`) | `local` |
+| `ESNL_CAD_PORT` | Port de la machine sur lequel l'application est publiée | `8080` |
+
+Si une variable est absente de `.env`, Compose utilise la valeur par défaut du tableau. Une variable déjà définie dans le shell l'emporte sur `.env`.
 
 La colonne `STATUS` doit afficher `healthy` au bout de quelques secondes : cela signifie que le contrôle de santé défini dans le `Dockerfile` a vérifié que la page répond.
 
@@ -103,13 +121,15 @@ Toutes les fonctions sont disponibles, mais le bouton de copie utilise une méth
 # Lancer les tests
 ---
 
-Les tests vérifient la logique des trois outils (33 tests au total). Ils doivent tous réussir avant toute mise en production.
+Les tests vérifient la logique des trois outils (35 tests au total). Ils doivent tous réussir avant toute mise en production.
 
 ▶️ Avec Node.js installé sur la machine :
 
 ```bash
 npm test
+npm run lint
 ```
+Les tests sont aussi exécutés à chaque construction de l'image.
 
 ▶️ Sans Node.js, dans un conteneur temporaire :
 
@@ -132,6 +152,21 @@ Le fichier `tests/dockerfile.test.js` contient un test particulier : il applique
 ---
 
 Le `Dockerfile` part de l'image `nginxinc/nginx-unprivileged:1.30-alpine`, la variante de l'image Nginx officielle qui fonctionne sans droits d'administrateur. Les points à retenir :
+## Image de production
+
+Le `Dockerfile` construit l'image en deux étapes (build multi-étapes). Seule la seconde est conservée dans l'image finale.
+
+**Étape 1 : vérification (Node.js).** Elle part d'une image Node.js, installe les dépendances avec `npm ci`, copie le code et les tests, puis exécute `npm test`. Si un test échoue, la construction s'arrête et aucune image n'est produite. C'est pourquoi les tests sont aussi exécutés à chaque construction de l'image.
+
+**Étape 2 : exécution (nginx).** Elle part d'une image nginx, copie uniquement le dossier `src/` vers le dossier servi par nginx, puis démarre le serveur. Node.js, `node_modules`, les tests et les outils de développement n'y sont pas : l'image finale est plus légère.
+
+### Rôle de l'instruction `USER 101`
+
+Elle permet de respecter le principe du moindre privilège. En utilisant cet utilisateur pour lancer le conteneur, on ne lui donne pas de droits supplémentaires pour modifier le contenu du site. Cela évite d'utiliser l'utilisateur root, qui aurait tous les droits.
+
+### Rôle du fichier `.dockerignore`
+
+Il permet de préciser les fichiers à ne pas mettre dans l'image, et donc de l'alléger. Il évite aussi l'accès à d'anciennes versions de contenu sensible (par exemple l'historique `.git` ou un fichier `.env`).
 
 | Élément | Valeur | Raison |
 |---|---|---|
@@ -152,7 +187,13 @@ docker build -t esnl-cad:1.0.0 .
 ```bash
 docker run -d --name esnl-cad -p 8080:8080 esnl-cad:1.0.0
 ```
+### Construction
 
+```bash
+docker build -t esnl-cad:1.0.0 .
+```
+
+La commande reste valable. Elle exécute les tests pendant la première étape du `Dockerfile` et échoue si l'un d'eux échoue : aucune image n'est alors produite, ce qui empêche de publier une version dont les tests ne passent pas.
 ---
 # Ajouter un outil
 ---
