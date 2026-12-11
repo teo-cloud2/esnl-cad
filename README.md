@@ -208,3 +208,46 @@ Chaque outil suit la même organisation en quatre fichiers. Pour ajouter un outi
 | `src/js/pages/mon-outil-page.js` | La lecture des champs de la page et l'affichage du résultat. |
 
 Il faut ensuite ajouter le lien vers la nouvelle page dans le menu de chaque fichier HTML, et une carte sur la page d'accueil `src/index.html`.
+---
+# Pipeline CI/CD
+---
+Le pipeline est décrit dans `.github/workflows/ci-cd.yml` et s'exécute avec GitHub Actions.
+## Déclenchement
+| Événement | Jobs exécutés |
+|---|---|
+| Push sur `main` | Intégration, Image (avec publication), Déploiement |
+| Pull request vers `main` | Intégration, Image (sans publication) |
+## Jobs
+| Job | Étapes | Condition |
+|---|---|---|
+| Intégration | installation des dépendances (`npm ci`), lint (`npm run lint`), tests (`npm
+test`) | toujours |
+| Image | construction de l'image multistage, analyse des vulnérabilités avec Trivy (rapport
+non bloquant sur les niveaux CRITICAL et HIGH), publication sur GitHub Container Registry |
+après la réussite d'Intégration ; publication sur push uniquement |
+| Déploiement | exécution de `deploy.sh` : téléchargement de l'image, lancement du
+conteneur, attente de l'état `healthy`, vérification de la page d'accueil | après la
+réussite d'Image, sur push uniquement |
+Chaque job ne démarre que si le précédent a réussi : une erreur de lint, un test en échec ou
+une image qui ne se construit pas empêchent la publication et le déploiement.
+## Image publiée
+L'image est publiée sous le nom `ghcr.io/compte/esnl-cad`, avec l'étiquette `sha-` suivie
+des 7 premiers caractères du commit qui l'a produite. Les versions publiées sont visibles
+dans la rubrique « Packages » du dépôt.
+## Secrets nécessaires
+| Secret | Contenu | Utilisé par |
+|---|---|---|
+| `GHCR_TOKEN` | jeton personnel GitHub (classic) avec la seule portée `read:packages` |
+`deploy.sh`, pour télécharger l'image |
+Le job Image publie avec le jeton automatique `GITHUB_TOKEN`, qui ne demande aucune
+configuration.
+## Déployer à la main
+▶️ Depuis le dossier du projet, avec Docker et le jeton :
+```bash
+export GHCR_USER=teo-cloud2
+read -rs GHCR_TOKEN
+export GHCR_TOKEN
+bash deploy.sh ghcr.io/teo-cloud2/esnl-cad sha-ba7d2d1
+```
+Le script s'arrête avec un code d'erreur si le conteneur n'atteint pas l'état `healthy` ou
+si la page d'accueil ne répond pas.
